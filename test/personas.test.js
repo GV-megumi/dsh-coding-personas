@@ -1,0 +1,138 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { apply } from '../index.js'
+
+const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
+const persona = { id: 'persona', name: '@deepseek-ai/dsh-persona', config: {
+  prefix: 'original', suffix: 'preserve me', complete: false, includeRuntimeContext: true,
+} }
+
+function fixture() {
+  const standard = { id: 'standard', plugins: [
+    structuredClone(persona),
+    { id: 'shell', name: 'shell', disabled: { __jsExpr: "process.platform !== 'win32'" } },
+    { id: 'delegation', name: 'cordis:group', group: true, isolate: { workflowEngine: true },
+      config: [{ name: 'agent', config: { toolName: 'subagent_fork' } }] },
+    { name: 'custom', inject: ['thirdParty'], config: { auto: false } },
+  ] }
+  const entry = {
+    options: { name: '@deepseek-ai/dsh-agent-preset', config: { id: 'standard', plugins: [] } },
+    ctx: { baseUrl: 'file:///host/' }, fiber: { state: 2, effectiveConfig: standard, async await() { return this } },
+  }
+  const active = new Map()
+  const disposers = []
+  async function stop() { while (disposers.length) await disposers.pop()() }
+  const registry = {
+    inspectCompositions: () => [...active.values()],
+    async register(def) {
+      if (active.has(def.id)) throw new Error('duplicate ' + def.id)
+      active.set(def.id, def)
+      return async () => { active.delete(def.id) }
+    },
+  }
+  const ctx = {
+    loader: { entries: () => [entry] },
+    extend({ baseUrl }) { assert.equal(baseUrl, entry.ctx.baseUrl); return { agentPresets: registry } },
+    async effect(start) {
+      try { for await (const dispose of start()) disposers.push(dispose) }
+      catch (error) { await stop(); throw error }
+    },
+    on(event, fn) { assert.equal(event, 'app-boot/config-reload'); ctx.reload = fn },
+    fiber: { async restart() { ctx.restarted = true } },
+  }
+  return { ctx, standard, entry, active, stop, registry }
+}
+
+test('only persona.prefix differs, expressions, extra tools and suffix are intact', async () => {
+  const { ctx, standard, active, stop } = fixture()
+  const before = structuredClone(standard)
+  await apply(ctx)
+  assert.deepEqual([...active.keys()], ['coding-codex', 'coding-claude'])
+  for (const role of ['codex', 'claude']) {
+    const { plugins } = active.get('coding-' + role)
+    const expected = structuredClone(before.plugins)
+    expected[0].config.prefix = read(`prompts/${role}.md`).trim()
+    assert.deepEqual(plugins, expected)
+    assert.notEqual(plugins[2].config, standard.plugins[2].config)
+  }
+  active.get('coding-codex').plugins[2].config.length = 0
+  assert.equal(active.get('coding-claude').plugins[2].config.length, 1)
+  assert.deepEqual(standard, before)
+  await stop()
+  assert.equal(active.size, 0)
+})
+
+test('prompt templates keep the real model and distinguish delegation strategies', () => {
+  for (const role of ['codex', 'claude']) {
+    const text = read(`prompts/${role}.md`)
+    assert.deepEqual(text.match(/\{\{.*?\}\}/g), ['{{model}}'])
+    assert.match(text, /`subagent`/)
+    assert.match(text, /`subagent_fork`/)
+    assert.match(text, role === 'codex' ? /critical path/ : /fresh investigation/)
+    assert.doesNotMatch(text, /[A-Z]:\\|\.codex\/|spawn_agent|\bTaskTool\b/)
+  }
+})
+
+test('a nested persona can be replaced without flattening its group', async () => {
+  const { ctx, standard, active } = fixture()
+  standard.plugins[0] = { group: true, name: 'cordis:group', config: [standard.plugins[0]] }
+  await apply(ctx)
+  assert.match(active.get('coding-codex').plugins[0].config[0].config.prefix, /Codex/)
+  assert.equal(standard.plugins[0].config[0].config.prefix, 'original')
+})
+
+for (const [reason, change] of [
+  ['disposed', ({ entry }) => { entry.fiber.state = 4 }],
+  ['disabled', ({ entry }) => { entry.disabled = true }],
+  ['absent', ({ standard }) => { standard.id = 'chat' }],
+  ['missing persona', ({ standard }) => standard.plugins.shift()],
+  ['disabled persona', ({ standard }) => { standard.plugins[0].disabled = true }],
+  ['ambiguous persona', ({ standard }) => standard.plugins.push(persona)],
+]) {
+  test('rejects invalid Standard without registering partial presets: ' + reason, async () => {
+    const f = fixture()
+    change(f)
+    await assert.rejects(apply(f.ctx), /Standard/)
+    assert.equal(f.active.size, 0)
+  })
+}
+
+test('collision on the second ID rolls back only our first ID', async () => {
+  const { ctx, active } = fixture()
+  active.set('coding-claude', 'other plugin')
+  await assert.rejects(apply(ctx), /duplicate/)
+  assert.deepEqual([...active], [['coding-claude', 'other plugin']])
+})
+
+test('a broken mount that returns a disposer rolls both registrations back', async () => {
+  const { ctx, active, registry } = fixture()
+  registry.inspectCompositions = () => [{ id: 'coding-codex' }]
+  await assert.rejects(apply(ctx), /could not mount preset: coding-claude/)
+  assert.equal(active.size, 0)
+})
+
+test('unrelated reloads keep both cards, a new Standard revision triggers refresh', async () => {
+  const { ctx, entry, standard } = fixture()
+  await apply(ctx)
+  ctx.reload()
+  assert.equal(ctx.restarted, undefined)
+  entry.fiber.effectiveConfig = structuredClone(standard)
+  ctx.reload()
+  assert.equal(ctx.restarted, true)
+})
+
+test('bundle has no install hooks, dependencies, client or unrelated patch rows', () => {
+  const pkg = JSON.parse(read('package.json'))
+  assert.deepEqual(Object.keys(pkg.scripts).sort(), ['build', 'test'])
+  assert.equal(pkg.dependencies, undefined)
+  assert.deepEqual(Object.keys(pkg.dsh), ['bundle'])
+  assert.equal(read(pkg.dsh.bundle.patch).trim(), `- insert:\n    - id: coding-personas\n      name: ${pkg.name}`)
+  for (const lang of ['en', 'zh']) {
+    const { meta } = JSON.parse(read(pkg.exports['./locale/*.json'].replace('*', lang)))
+    assert.ok(meta.title && meta.description.includes('Codex') && meta.description.includes('Claude'))
+  }
+  const icon = read(pkg.exports['./icon'])
+  assert.match(icon, /viewBox="0 0 36 36"/)
+  assert.doesNotMatch(icon, /<(script|foreignObject|image|text)|onload=|href=/i)
+})

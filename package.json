@@ -1,0 +1,25 @@
+{
+  "name": "dsh-coding-personas",
+  "version": "1.0.0",
+  "description": "Codex and Claude Code style agent presets derived from DeepSeek Harness Standard mode.",
+  "type": "module",
+  "license": "MIT",
+  "author": "GV-megumi",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GV-megumi/dsh-coding-personas.git"
+  },
+  "engines": { "dsh": "^0.3.0-rc.2" },
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "cordis.patch.yml", "prompts/*.md", "locale/*.json", "icon.svg"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "scripts": {
+    "test": "node --check index.js && node --test test/*.test.js",
+    "build": "npm test && npm pack --ignore-scripts"
+  }
+}

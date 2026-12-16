@@ -1,0 +1,104 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+
+// Exercise the installed Cordis, registry, scopes, persona and prompt renderer in
+// memory. Unrelated tool implementations are inert; no profile, server or LLM.
+const install = process.env.DSH_INSTALL_DIR
+test('DSH: Standard declarations, effective config, scoped prompts, children, reload and disposal',
+  { skip: !install && 'set DSH_INSTALL_DIR to the installed @deepseek-ai/dsh directory', timeout: 15000 }, async t => {
+    const packages = dirname(install)
+    const load = name => import(pathToFileURL(join(packages, name, 'lib/index.js')))
+    const { Context } = await load('cordis')
+    const { Group, Loader } = await load('cordis-plugin-loader')
+    const { parseEntryYaml } = await load('cordis-plugin-include')
+    const { AgentPresetRegistry } = await load('dsh-agent-preset-registry')
+    const { createScope, scopeOf } = await load('dsh-scope')
+    const { SystemPrompt, renderPrompt } = await load('dsh-system-prompt')
+    const bundle = process.env.PERSONAS_TEST_DIR ? pathToFileURL(join(process.env.PERSONAS_TEST_DIR, 'index.js')) : new URL('../index.js', import.meta.url)
+    const plugin = parseEntryYaml(readFileSync(new URL('cordis.patch.yml', bundle), 'utf8'))[0].insert[0]
+    const stock = parseEntryYaml(readFileSync(join(packages, 'dsh-web-app/presets/standard.patch.yml'), 'utf8'))[0].insert[0]
+    const modules = new Map([
+      [plugin.name, await import(bundle)],
+      [stock.name, await load('dsh-agent-preset')],
+      ['@deepseek-ai/dsh-persona', await load('dsh-persona')],
+    ])
+    const ctx = new Context()
+    ctx.provide('agents', {})
+    ctx.provide('sessionProjections', { register: async () => ({}) })
+    const loader = await ctx.plugin(Loader, { baseUrl: pathToFileURL(join(install, 'package.json')).href })
+    ctx.loader.builtins.group = Group
+    ctx.loader.internal = { import: async name => modules.get(name) ?? { apply() {} } }
+    const prompt = await ctx.plugin(SystemPrompt, {})
+    ctx.systemPrompt.variable('model', () => 'chosen-model')
+    const registry = await ctx.plugin(AgentPresetRegistry, { default: 'standard' })
+    const scopes = []
+    t.after(async () => {
+      for (const scope of scopes.reverse()) await scope.dispose()
+      const fibers = [...ctx.loader.entries()].map(entry => entry.fiber)
+      ctx.loader.root.stop()
+      await Promise.all(fibers.map(fiber => fiber?.await()))
+      await registry.dispose()
+      await prompt.dispose()
+      await loader.dispose()
+    })
+    // A profile extension can alter the effective config without changing raw YAML.
+    ctx.on('internal/config', (fiber, next) => {
+      const config = next()
+      if (fiber.entry?.options.name !== stock.name) return config
+      return { ...config, plugins: [...config.plugins, { id: 'extra', name: 'profile-tool', config: { auto: false } }] }
+    }, { prepend: true })
+    // Load in reverse order, including a gated Standard activation.
+    stock.inject = ['testGate']
+    await ctx.loader.root.update([plugin, stock])
+    ctx.provide('testGate', {})
+    await ctx.loader.await()
+    await nextTurn()
+    await ctx.loader.await()
+    const presets = ctx.agentPresets
+    const ids = ['standard', 'coding-codex', 'coding-claude']
+    await ctx.loader.resolve(plugin.id).fiber.await()
+    const states = [...ctx.loader.entries()].map(entry => `${entry.id}: ${entry.fiber?.state}`)
+    assert.deepEqual((await presets.list()).map(row => row.id), ids, states.join(', '))
+    const baseline = parseEntryYaml((await presets.readDocument('standard')).content)
+    assert.ok(baseline.some(row => row.id === 'extra'))
+    const inventory = await presets.compositionInventory()
+    assert.deepEqual(inventory.filter(row => row.isDefault).map(row => row.id), ['standard'])
+    const standardRows = inventory.find(row => row.id === 'standard').rows
+    const render = async scope => renderPrompt(await ctx.systemPrompt.assemble({ scope: scopeOf(scope.ctx) }))
+    for (const id of ids) {
+      const row = inventory.find(row => row.id === id)
+      assert.equal(row.broken, undefined)
+      assert.deepEqual(row.rows, standardRows)
+      const actual = parseEntryYaml((await presets.readDocument(id)).content)
+      const prefix = actual.find(r => r.id === 'persona').config.prefix
+      actual.find(r => r.id === 'persona').config.prefix = baseline.find(r => r.id === 'persona').config.prefix
+      assert.deepEqual(actual, baseline)
+      const parent = createScope(ctx, {})
+      const child = createScope(ctx, {})
+      scopes.push(parent, child)
+      await presets.mount(parent.ctx, id)
+      assert.equal(presets.composeFrom(child.ctx, parent.ctx), id)
+      const text = await render(parent)
+      assert.ok(text.includes(prefix.replace('{{model}}', 'chosen-model')))
+      assert.ok(text.includes('DeepSeek Harness'))
+      assert.equal(await render(child), text)
+      assert.equal(text.includes('`subagent_fork`'), id !== 'standard')
+    }
+    t.diagnostic(`${standardRows.length - 1} Standard rows plus a profile override compared for each preset`)
+    const updated = structuredClone(stock.config)
+    updated.plugins.push({ id: 'hot', name: 'reloaded-tool' })
+    await ctx.loader.resolve(stock.id).update({ config: updated })
+    await ctx.loader.await()
+    ctx.emit('app-boot/config-reload')
+    await ctx.loader.await()
+    for (const id of ids) assert.match((await presets.readDocument(id)).content, /reloaded-tool/)
+    const owner = ctx.loader.resolve(plugin.id).fiber
+    ctx.loader.remove(plugin.id)
+    await owner.await()
+    assert.deepEqual((await presets.list()).map(row => row.id), ['standard'])
+    assert.match(await render(scopes[2]), /Codex style/)
+  })

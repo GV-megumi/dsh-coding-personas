@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Coding personas for Codex and Claude",
+    "description": "Before the first message, click the current mode beside the workspace and choose Codex · 6.3 or Claude · Code. Only the Standard persona text changes. Your model, tools and default preset stay the same. Delegated tasks may use additional tokens."
+  }
+}
