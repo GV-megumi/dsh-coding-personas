@@ -16,6 +16,16 @@ const cards = [
     description: '先读代码、追根因，按需委派调查和独立复核。沿用标准工具和当前模型。',
     prompt: 'claude',
   },
+  {
+    id: 'coding-codex-ultra', name: 'Codex · Ultra', order: 9,
+    description: '选择即请求复杂任务优先用动态工作流，分模块并行实现、集成验证。简单任务直接做，可能增加用量。',
+    prompt: 'codex', ultra: true,
+  },
+  {
+    id: 'coding-claude-ultra', name: 'Claude · Ultracode', order: 10,
+    description: '选择即请求复杂任务优先用动态工作流，并行调查、独立交叉验证。简单任务直接做，可能增加用量。',
+    prompt: 'claude', ultra: true,
+  },
 ]
 
 // FiberState is a compile-time const enum in Cordis 4.2.
@@ -27,7 +37,13 @@ function standardEntry(ctx) {
     entry.options.config?.id === 'standard' && !entry.disabled)
 }
 
-function derive(standard, { prompt, ...meta }) {
+function readPrompt(prompt) {
+  const text = readFileSync(new URL(`./prompts/${prompt}.md`, import.meta.url), 'utf8').trim()
+  if (!text) throw new Error(`Missing persona text: ${prompt}`)
+  return text
+}
+
+function derive(standard, { prompt, ultra, ...meta }) {
   // Loader assigns row IDs in place. Do not share nested groups between presets.
   const plugins = structuredClone(standard.plugins)
   const personas = []
@@ -41,9 +57,8 @@ function derive(standard, { prompt, ...meta }) {
   if (personas.length !== 1 || personas[0].disabled === true || !personas[0].config) {
     throw new Error('Coding personas requires one enabled persona in Standard mode.')
   }
-  const prefix = readFileSync(new URL(`./prompts/${prompt}.md`, import.meta.url), 'utf8').trim()
-  if (!prefix) throw new Error(`Missing persona text: ${prompt}`)
-  personas[0].config.prefix = prefix
+  const base = readPrompt(prompt)
+  personas[0].config.prefix = ultra ? `${base}\n\n${readPrompt('ultra')}` : base
   return { ...meta, plugins }
 }
 
@@ -66,7 +81,7 @@ export async function apply(ctx) {
   }
   const definitions = cards.map(card => derive(standard, card))
   const registry = ctx.extend({ baseUrl: source.ctx.baseUrl }).agentPresets
-  // Each yield hands Cordis its disposer, including if the second registration fails.
+  // Hand each disposer to Cordis before attempting the next registration.
   await ctx.effect(async function* () {
     for (const definition of definitions) yield await registry.register(definition)
     // register() can also return a disposer for a broken definition. Inspect

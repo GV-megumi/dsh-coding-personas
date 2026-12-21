@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Coding personas for Codex and Claude",
-    "description": "Before the first message, click the current mode beside the workspace and choose Codex · 6.3 or Claude · Code. Only the Standard persona text changes. Your model, tools and default preset stay the same. Delegated tasks may use additional tokens."
+    "description": "Before the first message, click the mode beside the workspace. Choose Codex · 6.3 or Claude · Code for everyday work. Choosing Codex · Ultra or Claude · Ultracode requests native dynamic workflows for complex, parallel tasks in this session. Small tasks stay direct. Workflows may use extra tokens. Only prompts change, not your model, tools or default preset."
   }
 }

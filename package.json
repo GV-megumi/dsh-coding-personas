@@ -1,7 +1,7 @@
 {
   "name": "dsh-coding-personas",
-  "version": "1.0.0",
-  "description": "Codex and Claude Code style agent presets derived from DeepSeek Harness Standard mode.",
+  "version": "1.1.0",
+  "description": "Codex and Claude Code style presets for DeepSeek Harness Standard mode, with optional Ultra dynamic workflows.",
   "type": "module",
   "license": "MIT",
   "author": "GV-megumi",

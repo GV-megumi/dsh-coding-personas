@@ -48,19 +48,45 @@ test('only persona.prefix differs, expressions, extra tools and suffix are intac
   const { ctx, standard, active, stop } = fixture()
   const before = structuredClone(standard)
   await apply(ctx)
-  assert.deepEqual([...active.keys()], ['coding-codex', 'coding-claude'])
+  assert.deepEqual([...active.keys()], ['coding-codex', 'coding-claude', 'coding-codex-ultra', 'coding-claude-ultra'])
   for (const role of ['codex', 'claude']) {
-    const { plugins } = active.get('coding-' + role)
+    const base = active.get('coding-' + role)
+    const ultra = active.get('coding-' + role + '-ultra')
     const expected = structuredClone(before.plugins)
     expected[0].config.prefix = read(`prompts/${role}.md`).trim()
-    assert.deepEqual(plugins, expected)
-    assert.notEqual(plugins[2].config, standard.plugins[2].config)
+    assert.deepEqual(base.plugins, expected)
+    expected[0].config.prefix += '\n\n' + read('prompts/ultra.md').trim()
+    assert.deepEqual(ultra.plugins, expected)
+    assert.notEqual(ultra.plugins[2].config, base.plugins[2].config)
+    assert.notEqual(base.plugins[2].config, standard.plugins[2].config)
+    assert.equal('ultra' in ultra, false)
   }
   active.get('coding-codex').plugins[2].config.length = 0
   assert.equal(active.get('coding-claude').plugins[2].config.length, 1)
   assert.deepEqual(standard, before)
   await stop()
   assert.equal(active.size, 0)
+})
+
+test('the Ultra request is explicit, scoped to the root and never adds tools to Standard', async () => {
+  const { ctx, active } = fixture() // This Standard has no workflow tool.
+  await apply(ctx)
+  assert.deepEqual([...active.values()].map(({ name, order }) => [name, order]), [
+    ['Codex · 6.3', 7], ['Claude · Code', 8], ['Codex · Ultra', 9], ['Claude · Ultracode', 10],
+  ])
+  for (const { id, description, plugins } of active.values()) {
+    const text = plugins[0].config.prefix
+    assert.equal(text.includes('`workflow`'), id.endsWith('-ultra'))
+    assert.deepEqual(text.match(/\{\{.*?\}\}/g), ['{{model}}'])
+    if (!id.endsWith('-ultra')) continue
+    assert.match(description, /动态工作流/)
+    assert.match(description, /用量/)
+    assert.match(text, /explicit session request/)
+    assert.match(text, /root agent only/)
+    assert.match(text, /opt-out/)
+    assert.match(text, /tool is unavailable/)
+    assert.doesNotMatch(text, /export const meta|\/effort|\bTaskTool\b/)
+  }
 })
 
 test('prompt templates keep the real model and distinguish delegation strategies', () => {
@@ -105,14 +131,21 @@ test('collision on the second ID rolls back only our first ID', async () => {
   assert.deepEqual([...active], [['coding-claude', 'other plugin']])
 })
 
-test('a broken mount that returns a disposer rolls both registrations back', async () => {
+test('a collision on the last Ultra ID leaves the existing preset untouched', async () => {
+  const { ctx, active } = fixture()
+  active.set('coding-claude-ultra', 'other plugin')
+  await assert.rejects(apply(ctx), /duplicate/)
+  assert.deepEqual([...active], [['coding-claude-ultra', 'other plugin']])
+})
+
+test('a broken mount that returns a disposer rolls all registrations back', async () => {
   const { ctx, active, registry } = fixture()
-  registry.inspectCompositions = () => [{ id: 'coding-codex' }]
-  await assert.rejects(apply(ctx), /could not mount preset: coding-claude/)
+  registry.inspectCompositions = () => [...active.values()].slice(0, -1)
+  await assert.rejects(apply(ctx), /could not mount preset: coding-claude-ultra/)
   assert.equal(active.size, 0)
 })
 
-test('unrelated reloads keep both cards, a new Standard revision triggers refresh', async () => {
+test('unrelated reloads keep all cards, a new Standard revision triggers refresh', async () => {
   const { ctx, entry, standard } = fixture()
   await apply(ctx)
   ctx.reload()
@@ -131,6 +164,8 @@ test('bundle has no install hooks, dependencies, client or unrelated patch rows'
   for (const lang of ['en', 'zh']) {
     const { meta } = JSON.parse(read(pkg.exports['./locale/*.json'].replace('*', lang)))
     assert.ok(meta.title && meta.description.includes('Codex') && meta.description.includes('Claude'))
+    assert.match(meta.description, /Codex · Ultra/)
+    assert.match(meta.description, /Claude · Ultracode/)
   }
   const icon = read(pkg.exports['./icon'])
   assert.match(icon, /viewBox="0 0 36 36"/)

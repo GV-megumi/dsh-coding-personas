@@ -5,8 +5,8 @@ import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 
-// Exercise the installed Cordis, registry, scopes, persona and prompt renderer in
-// memory. Unrelated tool implementations are inert; no profile, server or LLM.
+// Mount the real workflow tool and its prompt, without executing a script.
+// Unrelated tool implementations are inert; no profile, server or LLM.
 const install = process.env.DSH_INSTALL_DIR
 test('DSH: Standard declarations, effective config, scoped prompts, children, reload and disposal',
   { skip: !install && 'set DSH_INSTALL_DIR to the installed @deepseek-ai/dsh directory', timeout: 15000 }, async t => {
@@ -18,6 +18,7 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
     const { AgentPresetRegistry } = await load('dsh-agent-preset-registry')
     const { createScope, scopeOf } = await load('dsh-scope')
     const { SystemPrompt, renderPrompt } = await load('dsh-system-prompt')
+    const { ToolsService } = await load('dsh-tools')
     const bundle = process.env.PERSONAS_TEST_DIR ? pathToFileURL(join(process.env.PERSONAS_TEST_DIR, 'index.js')) : new URL('../index.js', import.meta.url)
     const plugin = parseEntryYaml(readFileSync(new URL('cordis.patch.yml', bundle), 'utf8'))[0].insert[0]
     const stock = parseEntryYaml(readFileSync(join(packages, 'dsh-web-app/presets/standard.patch.yml'), 'utf8'))[0].insert[0]
@@ -25,15 +26,22 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
       [plugin.name, await import(bundle)],
       [stock.name, await load('dsh-agent-preset')],
       ['@deepseek-ai/dsh-persona', await load('dsh-persona')],
+      ['@deepseek-ai/dsh-workflow-ptc', await load('dsh-workflow-ptc')],
+      ['@deepseek-ai/dsh-tool-workflow', await load('dsh-tool-workflow')],
     ])
     const ctx = new Context()
     ctx.provide('agents', {})
     ctx.provide('sessionProjections', { register: async () => ({}) })
+    // Only the engine constructor runs; there is no execution backend in this test.
+    ctx.provide('ptcRuntime', { language: 'typescript' })
+    for (const service of ['subagents', 'sandboxPolicy', 'workingDirectory']) ctx.provide(service, {})
     const loader = await ctx.plugin(Loader, { baseUrl: pathToFileURL(join(install, 'package.json')).href })
     ctx.loader.builtins.group = Group
     ctx.loader.internal = { import: async name => modules.get(name) ?? { apply() {} } }
     const prompt = await ctx.plugin(SystemPrompt, {})
     ctx.systemPrompt.variable('model', () => 'chosen-model')
+    const tools = await ctx.plugin(ToolsService, {})
+    const native = await ctx.plugin(await load('dsh-tool-registry-native'), {})
     const registry = await ctx.plugin(AgentPresetRegistry, { default: 'standard' })
     const scopes = []
     t.after(async () => {
@@ -42,6 +50,8 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
       ctx.loader.root.stop()
       await Promise.all(fibers.map(fiber => fiber?.await()))
       await registry.dispose()
+      await native.dispose()
+      await tools.dispose()
       await prompt.dispose()
       await loader.dispose()
     })
@@ -59,7 +69,7 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
     await nextTurn()
     await ctx.loader.await()
     const presets = ctx.agentPresets
-    const ids = ['standard', 'coding-codex', 'coding-claude']
+    const ids = ['standard', 'coding-codex', 'coding-claude', 'coding-codex-ultra', 'coding-claude-ultra']
     await ctx.loader.resolve(plugin.id).fiber.await()
     const states = [...ctx.loader.entries()].map(entry => `${entry.id}: ${entry.fiber?.state}`)
     assert.deepEqual((await presets.list()).map(row => row.id), ids, states.join(', '))
@@ -68,7 +78,8 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
     const inventory = await presets.compositionInventory()
     assert.deepEqual(inventory.filter(row => row.isDefault).map(row => row.id), ['standard'])
     const standardRows = inventory.find(row => row.id === 'standard').rows
-    const render = async scope => renderPrompt(await ctx.systemPrompt.assemble({ scope: scopeOf(scope.ctx) }))
+    const assemble = scope => ctx.systemPrompt.assemble({ scope: scopeOf(scope.ctx) })
+    let standardTools
     for (const id of ids) {
       const row = inventory.find(row => row.id === id)
       assert.equal(row.broken, undefined)
@@ -82,10 +93,20 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
       scopes.push(parent, child)
       await presets.mount(parent.ctx, id)
       assert.equal(presets.composeFrom(child.ctx, parent.ctx), id)
-      const text = await render(parent)
+      const assembly = await assemble(parent)
+      const text = renderPrompt(assembly)
+      if (id === 'standard') {
+        standardTools = assembly.tools
+        assert.deepEqual(standardTools.map(tool => tool.name), ['workflow'])
+      }
+      assert.deepEqual(assembly.tools, standardTools)
+      const guidance = assembly.sections.filter(section => section.name === 'tool:workflow')
+      assert.equal(guidance.length, 1)
+      assert.match(guidance[0].text, /explicitly asks for a workflow/)
+      assert.equal(text.includes('explicit session request'), id.endsWith('-ultra'))
       assert.ok(text.includes(prefix.replace('{{model}}', 'chosen-model')))
       assert.ok(text.includes('DeepSeek Harness'))
-      assert.equal(await render(child), text)
+      assert.equal(renderPrompt(await assemble(child)), text)
       assert.equal(text.includes('`subagent_fork`'), id !== 'standard')
     }
     t.diagnostic(`${standardRows.length - 1} Standard rows plus a profile override compared for each preset`)
@@ -100,5 +121,6 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
     ctx.loader.remove(plugin.id)
     await owner.await()
     assert.deepEqual((await presets.list()).map(row => row.id), ['standard'])
-    assert.match(await render(scopes[2]), /Codex style/)
+    assert.match(renderPrompt(await assemble(scopes[2])), /Codex style/)
+    assert.match(renderPrompt(await assemble(scopes.at(-2))), /explicit session request/)
   })
