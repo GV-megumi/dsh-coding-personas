@@ -55,7 +55,7 @@ test('only persona.prefix differs, expressions, extra tools and suffix are intac
     const expected = structuredClone(before.plugins)
     expected[0].config.prefix = read(`prompts/${role}.md`).trim()
     assert.deepEqual(base.plugins, expected)
-    expected[0].config.prefix += '\n\n' + read('prompts/ultra.md').trim()
+    expected[0].config.prefix += '\n\n' + read('prompts/ultra-subagents.md').trim()
     assert.deepEqual(ultra.plugins, expected)
     assert.notEqual(ultra.plugins[2].config, base.plugins[2].config)
     assert.notEqual(base.plugins[2].config, standard.plugins[2].config)
@@ -76,16 +76,30 @@ test('the Ultra request is explicit, scoped to the root and never adds tools to 
   ])
   for (const { id, description, plugins } of active.values()) {
     const text = plugins[0].config.prefix
-    assert.equal(text.includes('`workflow`'), id.endsWith('-ultra'))
+    assert.doesNotMatch(text, /`workflow`|`pipeline`|workflowEngine/)
     assert.deepEqual(text.match(/\{\{.*?\}\}/g), ['{{model}}'])
     if (!id.endsWith('-ultra')) continue
-    assert.match(description, /动态工作流/)
+    assert.match(description, /子智能体/)
     assert.match(description, /用量/)
     assert.match(text, /explicit session request/)
     assert.match(text, /root agent only/)
     assert.match(text, /opt-out/)
-    assert.match(text, /tool is unavailable/)
+    assert.match(text, /parallel subagents/)
+    assert.match(text, /unavailable/)
     assert.doesNotMatch(text, /export const meta|\/effort|\bTaskTool\b/)
+  }
+})
+
+test('Ultra keeps script guidance only for a declared, enabled legacy workflow tool', async () => {
+  for (const disabled of [false, true]) {
+    const { ctx, standard, active } = fixture()
+    standard.plugins[2].config.push({ name: '@deepseek-ai/dsh-tool-workflow', disabled })
+    await apply(ctx)
+    for (const { id, plugins } of active.values()) {
+      const prefix = plugins[0].config.prefix
+      assert.equal(prefix.includes('`workflow`'), !disabled && id.endsWith('-ultra'))
+      assert.equal(prefix.includes('parallel subagents'), disabled && id.endsWith('-ultra'))
+    }
   }
 })
 

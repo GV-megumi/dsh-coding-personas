@@ -5,8 +5,7 @@ import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 
-// Mount the real workflow tool and its prompt, without executing a script.
-// Unrelated tool implementations are inert; no profile, server or LLM.
+// Mount Standard's real delegation tools with inert providers. No calls or LLM.
 const install = process.env.DSH_INSTALL_DIR
 test('DSH: Standard declarations, effective config, scoped prompts, children, reload and disposal',
   { skip: !install && 'set DSH_INSTALL_DIR to the installed @deepseek-ai/dsh directory', timeout: 15000 }, async t => {
@@ -22,19 +21,34 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
     const bundle = process.env.PERSONAS_TEST_DIR ? pathToFileURL(join(process.env.PERSONAS_TEST_DIR, 'index.js')) : new URL('../index.js', import.meta.url)
     const plugin = parseEntryYaml(readFileSync(new URL('cordis.patch.yml', bundle), 'utf8'))[0].insert[0]
     const stock = parseEntryYaml(readFileSync(join(packages, 'dsh-web-app/presets/standard.patch.yml'), 'utf8'))[0].insert[0]
+    const { evaluatePluginCompatibility, getDshRuntimeVersion } = await load('dsh-app-boot')
+    const manifest = JSON.parse(readFileSync(new URL('package.json', bundle), 'utf8'))
+    assert.equal(evaluatePluginCompatibility(manifest), undefined, 'the host must accept the bundle without exemptions')
+    const legacy = JSON.stringify(stock.config.plugins).includes('"@deepseek-ai/dsh-tool-workflow"')
+    t.diagnostic(`DSH ${getDshRuntimeVersion()} using ${legacy ? 'workflow' : 'subagents'}`)
     const modules = new Map([
       [plugin.name, await import(bundle)],
       [stock.name, await load('dsh-agent-preset')],
       ['@deepseek-ai/dsh-persona', await load('dsh-persona')],
-      ['@deepseek-ai/dsh-workflow-ptc', await load('dsh-workflow-ptc')],
-      ['@deepseek-ai/dsh-tool-workflow', await load('dsh-tool-workflow')],
+      ['@deepseek-ai/dsh-tool-subagent', await load('dsh-tool-subagent')],
     ])
+    if (legacy) {
+      modules.set('@deepseek-ai/dsh-workflow-ptc', await load('dsh-workflow-ptc'))
+      modules.set('@deepseek-ai/dsh-tool-workflow', await load('dsh-tool-workflow'))
+    }
     const ctx = new Context()
     ctx.provide('agents', {})
     ctx.provide('sessionProjections', { register: async () => ({}) })
     // Only the engine constructor runs; there is no execution backend in this test.
     ctx.provide('ptcRuntime', { language: 'typescript' })
-    for (const service of ['subagents', 'sandboxPolicy', 'workingDirectory']) ctx.provide(service, {})
+    for (const service of ['sandboxPolicy', 'workingDirectory']) ctx.provide(service, {})
+    ctx.provide('subagents', {
+      resolveMaxDepth: () => undefined,
+      getProvider: name => ({
+        name, inheritsParentContext: name === 'fork',
+        capabilities: { agentOptions: true, depthLimit: true },
+      }),
+    })
     const loader = await ctx.plugin(Loader, { baseUrl: pathToFileURL(join(install, 'package.json')).href })
     ctx.loader.builtins.group = Group
     ctx.loader.internal = { import: async name => modules.get(name) ?? { apply() {} } }
@@ -97,17 +111,21 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
       const text = renderPrompt(assembly)
       if (id === 'standard') {
         standardTools = assembly.tools
-        assert.deepEqual(standardTools.map(tool => tool.name), ['workflow'])
+        const names = standardTools.map(tool => tool.name)
+        assert.ok(names.includes('subagent') && names.includes('subagent_fork'))
+        assert.equal(names.includes('workflow'), legacy)
       }
       assert.deepEqual(assembly.tools, standardTools)
       const guidance = assembly.sections.filter(section => section.name === 'tool:workflow')
-      assert.equal(guidance.length, 1)
-      assert.match(guidance[0].text, /explicitly asks for a workflow/)
+      assert.equal(guidance.length, legacy ? 1 : 0)
+      if (legacy) assert.match(guidance[0].text, /explicitly asks for a workflow/)
       assert.equal(text.includes('explicit session request'), id.endsWith('-ultra'))
+      assert.equal(prefix.includes('`workflow`'), legacy && id.endsWith('-ultra'))
+      if (!legacy && id.endsWith('-ultra')) assert.match(prefix, /parallel subagents/)
       assert.ok(text.includes(prefix.replace('{{model}}', 'chosen-model')))
       assert.ok(text.includes('DeepSeek Harness'))
       assert.equal(renderPrompt(await assemble(child)), text)
-      assert.equal(text.includes('`subagent_fork`'), id !== 'standard')
+      assert.equal(prefix.includes('`subagent_fork`'), id !== 'standard')
     }
     t.diagnostic(`${standardRows.length - 1} Standard rows plus a profile override compared for each preset`)
     const updated = structuredClone(stock.config)

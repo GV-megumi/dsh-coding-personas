@@ -18,12 +18,12 @@ const cards = [
   },
   {
     id: 'coding-codex-ultra', name: 'Codex · Ultra', order: 9,
-    description: '选择即请求复杂任务优先用动态工作流，分模块并行实现、集成验证。简单任务直接做，可能增加用量。',
+    description: '复杂任务由子智能体分模块并行实现，主智能体集成验证。简单任务直接做，可能增加用量。',
     prompt: 'codex', ultra: true,
   },
   {
     id: 'coding-claude-ultra', name: 'Claude · Ultracode', order: 10,
-    description: '选择即请求复杂任务优先用动态工作流，并行调查、独立交叉验证。简单任务直接做，可能增加用量。',
+    description: '复杂任务由子智能体并行调查、独立交叉验证，主智能体汇总。简单任务直接做，可能增加用量。',
     prompt: 'claude', ultra: true,
   },
 ]
@@ -47,18 +47,24 @@ function derive(standard, { prompt, ultra, ...meta }) {
   // Loader assigns row IDs in place. Do not share nested groups between presets.
   const plugins = structuredClone(standard.plugins)
   const personas = []
+  // DSH removed the workflow engine in 0.3.0-rc.3. Follow the actual
+  // Standard tree so a customized preset also gets the right guidance.
+  let hasWorkflow = false
   function visit(rows) {
     for (const row of rows) {
+      if (row.disabled === true) continue
       if (row.group === true) visit(row.config)
       else if (row.name === '@deepseek-ai/dsh-persona') personas.push(row)
+      else if (row.name === '@deepseek-ai/dsh-tool-workflow') hasWorkflow = true
     }
   }
   visit(plugins)
-  if (personas.length !== 1 || personas[0].disabled === true || !personas[0].config) {
+  if (personas.length !== 1 || !personas[0].config) {
     throw new Error('Coding personas requires one enabled persona in Standard mode.')
   }
   const base = readPrompt(prompt)
-  personas[0].config.prefix = ultra ? `${base}\n\n${readPrompt('ultra')}` : base
+  const guidance = hasWorkflow ? 'ultra' : 'ultra-subagents'
+  personas[0].config.prefix = ultra ? `${base}\n\n${readPrompt(guidance)}` : base
   return { ...meta, plugins }
 }
 
