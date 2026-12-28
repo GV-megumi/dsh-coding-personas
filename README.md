@@ -22,11 +22,15 @@
 1. 需要包含「标准模式」的 DSH（支持范围 `^0.3.0-rc.2 || ^0.4.0-rc.1`）。在 **插件 → 添加插件** 中使用以下 GitHub Release 安装地址，或从 [发布页](https://github.com/GV-megumi/dsh-coding-personas/releases) 选择对应版本的 `.tgz` 附件。
 
    ```text
-   https://github.com/GV-megumi/dsh-coding-personas/releases/download/v1.2.0/dsh-coding-personas-1.2.0.tgz
+   https://github.com/GV-megumi/dsh-coding-personas/releases/download/v1.2.1/dsh-coding-personas-1.2.1.tgz
    ```
 
 2. 新建会话，在发送第一条消息前，点工作区旁的**当前模式名**（例如「标准模式」），选择上表中的预设。空间不足时，入口可能只显示模式图标和下拉箭头。这里的选择只影响本次会话。在设置页点击预设卡片则会改变新会话的默认选择。如果只看到旧列表，刷新页面后再新建会话。
 3. 想恢复原有行为，在新会话选择「标准模式」即可。若要移除插件，先将默认预设切回内置项；已绑定本插件预设的历史会话在重启后可能需要重新启用本插件才能继续。
+
+## 恢复已有会话
+
+如果升级后打开旧会话时提示 `Unknown agent preset: coding-codex-ultra` 等错误，先确认本插件已启用并更新至 1.2.1 或更高版本。保存未发送的草稿和附件，完全退出 DSH 后重新打开原会话。修复版沿用四个预设的原始 ID，无需修改会话历史。
 
 ## 继承规则
 

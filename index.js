@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 
 export const name = 'coding-personas'
-// Wait for the Standard declaration and its profile-specific dependencies.
-// Calling loader.await() during this plugin's activation would wait on itself.
-export const inject = { agentPresets: null, loader: { await: true } }
+// Desktop loads independent entries concurrently. A late service activation
+// can settle without notifying plugins gated on the entire Loader being idle.
+// Only Standard needs to be ready before we copy its effective configuration.
+export const inject = ['agentPresets', 'loader']
 
 const cards = [
   {
@@ -28,7 +29,7 @@ const cards = [
   },
 ]
 
-// FiberState is a compile-time const enum in Cordis 4.2.
+// FiberState is a compile-time const enum in Cordis.
 const PENDING = 0, LOADING = 1, ACTIVE = 2
 
 function standardEntry(ctx) {
@@ -75,7 +76,7 @@ export async function apply(ctx) {
   // Standard's own activation, never block Host startup on a missing service.
   const fiber = source?.fiber
   if (fiber?.state === LOADING) await fiber.await()
-  if (fiber?.state === PENDING) {
+  if (source && (!fiber || fiber.state === PENDING)) {
     ctx.on('internal/status', current => {
       if (current.entry === source && current.state === ACTIVE) restart()
     })

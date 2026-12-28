@@ -141,4 +141,30 @@ test('DSH: Standard declarations, effective config, scoped prompts, children, re
     assert.deepEqual((await presets.list()).map(row => row.id), ['standard'])
     assert.match(renderPrompt(await assemble(scopes[2])), /Codex style/)
     assert.match(renderPrompt(await assemble(scopes.at(-2))), /explicit session request/)
+
+    // Desktop can import our entry after Standard, while a sibling that was
+    // pending on a service is still activating. Settling that sibling does
+    // not necessarily notify plugins waiting for loader-wide idleness.
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    modules.set('late-service', {
+      inject: ['lateGate'],
+      async apply() { started.resolve(); await release.promise },
+    })
+    await ctx.loader.root.create({ id: 'late', name: 'late-service' })
+    await nextTurn()
+    ctx.provide('lateGate', {})
+    await started.promise
+    try {
+      await ctx.loader.root.create(plugin)
+      await nextTurn()
+    } finally {
+      release.resolve()
+    }
+    await ctx.loader.await()
+    for (const id of ids) {
+      const resolved = await presets.resolve(id)
+      assert.equal(resolved.id, id)
+      assert.equal(resolved.broken, undefined)
+    }
   })

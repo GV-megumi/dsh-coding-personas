@@ -44,6 +44,29 @@ function fixture() {
   return { ctx, standard, entry, active, stop, registry }
 }
 
+test('a delayed Standard import wakes the plugin only when Standard becomes active', async () => {
+  const { ctx, entry, active, stop } = fixture()
+  const fiber = entry.fiber
+  entry.fiber = undefined
+  let status
+  const listen = ctx.on
+  ctx.on = (event, fn) => {
+    if (event === 'internal/status') status = fn
+    else listen(event, fn)
+  }
+  await apply(ctx)
+  status({ entry: {}, state: 2 })
+  status({ entry, state: 1 })
+  assert.equal(ctx.restarted, undefined)
+  assert.equal(active.size, 0)
+  entry.fiber = fiber
+  status({ entry, state: 2 })
+  assert.equal(ctx.restarted, true)
+  await apply(ctx)
+  assert.equal(active.size, 4)
+  await stop()
+})
+
 test('only persona.prefix differs, expressions, extra tools and suffix are intact', async () => {
   const { ctx, standard, active, stop } = fixture()
   const before = structuredClone(standard)

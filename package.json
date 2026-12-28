@@ -1,6 +1,6 @@
 {
   "name": "dsh-coding-personas",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Codex and Claude Code style presets for DeepSeek Harness Standard mode, with optional Ultra parallel delegation.",
   "type": "module",
   "license": "MIT",
